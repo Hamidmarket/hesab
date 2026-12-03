@@ -75,8 +75,8 @@
     },
     "1100": {
         "name": "محمد جواد ميرزائي",
-        "money": "1.500.500 toman",
-        "date": "1405/09/11",
+        "money": "1.730.500 toman",
+        "date": "1405/09/12",
         "file": "1100.pdf",
         "score_details": {
             "payment_ratio": 32,
@@ -84,8 +84,8 @@
             "consistency": 16,
             "recency": 15
         },
-        "last_invoice_number": "62672",
-        "last_invoice_amount": "260.000 toman"
+        "last_invoice_number": "62792",
+        "last_invoice_amount": "160.000 toman"
     },
     "6090": {
         "name": "بوفون",
@@ -126,7 +126,7 @@
     "1234": {
         "name": "مرتضي شمسي (هيبت)",
         "money": "3.947.000 toman",
-        "date": "1405/09/11",
+        "date": "1405/09/12",
         "file": "1234.pdf",
         "score_details": {
             "payment_ratio": 32,
