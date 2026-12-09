@@ -54,8 +54,13 @@ const normalize=v=>String(v??'')
  .replace(/[\u200c\u200f\u202a-\u202e]/g,'')
  .replace(/\s+/g,' ').trim();
 const amount=v=>{
- const s=String(v??0).replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/,/g,'').trim();
- const n=Number(s);return Number.isFinite(n)?n:0
+ const s=String(v??0)
+  .replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+  .replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+  .replace(/[٬،,\s]/g,'')
+  .replace(/[^0-9.\-]/g,'');
+ const n=Number(s);
+ return Number.isFinite(n)?n:0
 };
 const fmt=v=>Math.abs(v).toLocaleString('fa-IR');
 const signedFmt=v=>(v<0?'−':'')+Math.abs(v).toLocaleString('fa-IR');
