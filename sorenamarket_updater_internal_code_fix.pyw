@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Hamid Market Holoo -> PDFs + customers.json + GitHub Pages.
+"""Sorena Market Holoo -> PDFs + customers.json + GitHub Pages.
 Python 3.8 / Windows 7 / pyodbc. Holoo access is SELECT-only.
 """
 import os, json, hashlib, subprocess, threading, tkinter as tk
@@ -46,9 +46,13 @@ def db_connect():
     return pyodbc.connect("DRIVER={%s};SERVER=%s;DATABASE=%s;Trusted_Connection=yes;"%(driver,SERVER,DATABASE),timeout=30,autocommit=True)
 
 def get_customers(cur):
-    # CUSTOMER.C_Code_C is the public/login code; SARFASL.Common links to CUSTOMER.C_Code.
+    # C_Code_C is the public/login code; C_Code is the internal customer identity.
+    # If multiple internal customers share one public code, prefer the record
+    # whose internal code exactly matches that public code. Never merge accounts
+    # belonging to different internal customers.
     cur.execute("""
-    SELECT LTRIM(RTRIM(C.C_Code_C)) Code,
+    SELECT LTRIM(RTRIM(C.C_Code)) InternalCode,
+      LTRIM(RTRIM(C.C_Code_C)) Code,
       CONVERT(NVARCHAR(255),C.C_Name) Name,
       LTRIM(RTRIM(S.Col_Code)) ColCode,
       LTRIM(RTRIM(S.Moien_Code)) MoienCode,
@@ -61,21 +65,52 @@ def get_customers(cur):
       AND ISNULL(W.Tafzili_Code,'')=ISNULL(S.Tafzili_Code,'')
     WHERE LTRIM(RTRIM(ISNULL(C.C_Code_C,'')))<>'' 
       AND LTRIM(RTRIM(C.C_Code_C)) NOT IN (?,?)
-    ORDER BY C.C_Code_C
+    ORDER BY C.C_Code_C,C.C_Code
     """, EXCLUDED[0], EXCLUDED[1])
     rows=cur.fetchall()
-    grouped={}
+
+    # First partition by public code, then by internal customer code.
+    by_public={}
     for r in rows:
         code=str(r.Code or "").strip()
+        internal=str(r.InternalCode or "").strip()
         if not code or code in EXCLUDED: continue
-        if code not in grouped:
-            grouped[code]={"code":code,"name":str(r.Name or "").strip(),"accounts":[]}
-        grouped[code]["accounts"].append({
-            "col":str(r.ColCode or "").strip(),"moien":str(r.MoienCode or "").strip(),
-            "tafzili":str(r.TafziliCode or "").strip(),
-            "debit":Decimal(str(r.Debit or 0)),"credit":Decimal(str(r.Credit or 0)),
-            "balance":Decimal(str(r.Balance or 0))})
-    return list(grouped.values())
+        by_public.setdefault(code,{})
+        by_public[code].setdefault(internal,[]).append(r)
+
+    result=[]
+    for code, internal_groups in by_public.items():
+        if len(internal_groups)==1:
+            chosen_internal=list(internal_groups.keys())[0]
+        elif code in internal_groups:
+            # Collision: the record whose internal C_Code equals public C_Code
+            # is the canonical matching customer (e.g. Hope Khalili 00361).
+            chosen_internal=code
+        else:
+            raise Exception(
+                "کد عمومی %s بین چند مشتری داخلی مشترک است و هیچ‌کدام کد داخلی برابر کد عمومی ندارند. "
+                "برای جلوگیری از ادغام اشتباه، آپدیت متوقف شد. کدهای داخلی: %s"
+                % (code, ", ".join(sorted(internal_groups.keys())))
+            )
+
+        chosen_rows=internal_groups[chosen_internal]
+        first=chosen_rows[0]
+        customer={"code":code,"name":str(first.Name or "").strip(),"accounts":[],"_account_map":{}}
+        for r in chosen_rows:
+            account={
+                "col":str(r.ColCode or "").strip(),"moien":str(r.MoienCode or "").strip(),
+                "tafzili":str(r.TafziliCode or "").strip(),
+                "debit":Decimal(str(r.Debit or 0)),"credit":Decimal(str(r.Credit or 0)),
+                "balance":Decimal(str(r.Balance or 0))}
+            key=(account["col"],account["moien"],account["tafzili"])
+            prior=customer["_account_map"].get(key)
+            if prior is None:
+                customer["_account_map"][key]=account
+            elif (prior["debit"],prior["credit"],prior["balance"]) != (account["debit"],account["credit"],account["balance"]):
+                raise Exception("مانده حساب تکراری با مقادیر متفاوت در هلو پیدا شد. کد مشتری: %s | سرفصل: %s-%s-%s" % (code,*key))
+        customer["accounts"]=list(customer.pop("_account_map").values())
+        result.append(customer)
+    return result
 
 def fetch_customer(cur, customer, status):
     # Batch read: one query for all account movements, then chunked queries
@@ -95,7 +130,7 @@ def fetch_customer(cur, customer, status):
 
     status("کد %s: دریافت یک‌جای گردش حساب‌ها..." % customer["code"])
     sql = """
-    SELECT L.Sanad_Code Sanad, ISNULL(SN.Sanad_Code_C,'') DocNo,
+    SELECT TOP 20 L.Sanad_Code Sanad, ISNULL(SN.Sanad_Code_C,'') DocNo,
       SN.Sanad_Date DocDate, SN.Sanad_Time DocTime,
       ISNULL(L.Bed,0) Bed, ISNULL(L.Bes,0) Bes,
       CONVERT(NVARCHAR(1000),ISNULL(L.Comment_Line,'')) Comment,
@@ -103,7 +138,7 @@ def fetch_customer(cur, customer, status):
       ISNULL(L.[Index],0) LineIndex
     FROM SND_LIST L INNER JOIN SANAD SN ON SN.Sanad_Code=L.Sanad_Code
     WHERE (""" + " OR ".join(conditions) + """) AND ISNULL(SN.[Delete],0)=0
-    ORDER BY SN.Sanad_Date,L.Sanad_Code,L.[Index]
+    ORDER BY SN.Sanad_Date DESC,L.Sanad_Code DESC,L.[Index] DESC
     """
     cur.execute(sql, *params)
     for r in cur.fetchall():
@@ -112,8 +147,10 @@ def fetch_customer(cur, customer, status):
             "bes":Decimal(str(r.Bes or 0)),
             "comment":str(r.Comment or r.DocComment or "").strip(),
             "idx":int(r.LineIndex or 0),"items":[]})
+    # Display the selected 20 movements in chronological order.
+    moves.reverse()
 
-    # Fetch all invoice item rows in chunks; SQL Server allows at most 2100 params.
+    # Fetch invoice item rows only for the selected 20 movements.
     sanad_ids=list(dict.fromkeys(m["sanad"] for m in moves if m["sanad"] is not None))
     items_by_sanad={}
     chunk_size=700
@@ -182,35 +219,32 @@ def make_pdf(d,path):
                 line = candidate
         if line or not chunks: chunks.append(line or "-")
         return chunks
-    story=[P("حمید مارکت | صورتحساب ریزحساب مشتری",title),Spacer(1,8),
+    story=[P("سورنا مارکت | صورتحساب ریزحساب مشتری",title),Spacer(1,8),
       P("نام مشتری: %s    |    کد مشتری: %s"%(d["name"],d["code"]),info),
-      P("تعداد گردش‌ها: %s"%len(d["moves"]),info),Spacer(1,8)]
-    rows=[[P(x) for x in ["مانده پس از گردش (ریال)","بستانکار (ریال)","بدهکار (ریال)","شرح / کالاهای خریداری‌شده","تاریخ","شماره سند"]]]
-    run=Decimal("0")
+      P("تعداد تراکنش‌های نمایش‌داده‌شده: %s از حداکثر ۲۰ تراکنش آخر"%len(d["moves"]),info),
+      P("توجه: این PDF فقط شامل ۲۰ تراکنش آخر مشتری است و ریزحساب کامل یا سوابق تمام سال‌ها نیست.",info),
+      P("مانده کل حساب و جمع بدهکار/بستانکار از اطلاعات کامل هلو محاسبه شده است.",info),Spacer(1,8)]
+    rows=[[P(x) for x in ["بستانکار (ریال)","بدهکار (ریال)","شرح / کالاهای خریداری‌شده","تاریخ","شماره سند"]]]
     for m in d["moves"]:
-        run += m["bed"]-m["bes"]
         text=("، ".join(n+(" × "+str(q) if q is not None else "") for n,q in m["items"]) if m["items"] else m["comment"] or "-")
         parts = split_desc(text)
         for part_index, part in enumerate(parts):
             rows.append([
-                P(money(run) if part_index == 0 else "-"),
                 P(money(m["bes"]) if m["bes"] and part_index == 0 else "-"),
                 P(money(m["bed"]) if m["bed"] and part_index == 0 else "-"),
                 P(part, desc),
                 P(jalali(m["date"]) if part_index == 0 else ""),
                 P(m["doc"] or str(m["sanad"]) if part_index == 0 else "")
             ])
-    table=LongTable(rows,colWidths=[90,78,78,390,75,75],repeatRows=1,splitByRow=1)
+    table=LongTable(rows,colWidths=[90,90,480,90,90],repeatRows=1,splitByRow=1)
     table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#DCE6F1")),
       ("GRID",(0,0),(-1,-1),.35,colors.HexColor("#AAB4C0")),
       ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#F5F7FA")]),
       ("VALIGN",(0,0),(-1,-1),"MIDDLE"),("ALIGN",(0,0),(-1,-1),"CENTER"),
       ("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5)]))
-    story += [table,Spacer(1,9),P("جمع بدهکار: %s ریال"%money(d["debit"]),info),
-      P("جمع بستانکار: %s ریال"%money(d["credit"]),info),
-      P("مانده طبق هلو: %s ریال"%money(d["balance"]),info),
-      P("مانده محاسبه‌شده از گردش‌ها: %s ریال"%money(d["calc"]),info),
-      P("اختلاف کنترل: %s ریال"%money(d["calc"]-d["balance"]),info)]
+    story += [table,Spacer(1,9),P("جمع بدهکار کل طبق هلو: %s ریال"%money(d["debit"]),info),
+      P("جمع بستانکار کل طبق هلو: %s ریال"%money(d["credit"]),info),
+      P("مانده کل حساب طبق هلو: %s ریال"%money(d["balance"]),info)]
     SimpleDocTemplate(path,pagesize=landscape(A4),rightMargin=20,leftMargin=20,topMargin=22,bottomMargin=22).build(story)
 
 def run_git(repo, args):
@@ -379,7 +413,7 @@ class App:
                 self.write_log("هیچ تغییری برای انتشار وجود ندارد.")
                 self.root.after(0,lambda:messagebox.showinfo("پایان","اطلاعات مشتریان انتخاب‌شده به‌روز است؛ تغییری برای ارسال نبود."))
             else:
-                run_git(repo,["commit","-m","Update selected Hamid Market customers"])
+                run_git(repo,["commit","-m","Update selected Sorena Market customers"])
                 run_git(repo,["push","origin","HEAD"])
                 self.write_log("انتشار در GitHub با موفقیت انجام شد.")
                 self.root.after(0,lambda:messagebox.showinfo("موفقیت","به‌روزرسانی انجام شد.\\nکدهای انتخاب‌شده: %s\\nریزخوانی کامل: %s\\nPDF ساخته/به‌روزشده: %s"%(len(entries),full_reads,changed)))
